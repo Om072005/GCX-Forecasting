@@ -1,0 +1,220 @@
+{
+  "model": "week",
+  "unit": "kWh",
+  "production_head_trained_in": "kWh per kWp, converted to kWh for every metric here",
+  "weather_source": "dataset",
+  "production_specialist": true,
+  "forecast_columns": "perfect-prog (optimistic vs live serving)",
+  "horizon_hours": 168,
+  "window_hours": 168,
+  "best_val_loss": 0.038701036714650444,
+  "best_epoch": 1,
+  "splits": {
+    "validation": {
+      "windows": 61200,
+      "prosumer_windows": 25500,
+      "cons_week": {
+        "n": 61200,
+        "mae_kwh": 1.6399,
+        "rmse_kwh": 2.1306,
+        "r2": 0.9891,
+        "wape_pct": 2.592,
+        "accuracy_pct": 97.408,
+        "baseline_mae_kwh": 1.0902,
+        "skill": -0.5043,
+        "beats_baseline": false
+      },
+      "prod_week": {
+        "n": 25500,
+        "mae_kwh": 12.4791,
+        "rmse_kwh": 16.4871,
+        "r2": 0.8805,
+        "wape_pct": 14.465,
+        "accuracy_pct": 85.535,
+        "baseline_mae_kwh": 20.9773,
+        "skill": 0.4051,
+        "beats_baseline": true
+      },
+      "months": {
+        "2024-07": {
+          "windows": 17280,
+          "cons_week": {
+            "n": 17280,
+            "mae_kwh": 1.5193,
+            "rmse_kwh": 1.9415,
+            "r2": 0.9905,
+            "wape_pct": 2.431,
+            "accuracy_pct": 97.569,
+            "baseline_mae_kwh": 0.8695,
+            "skill": -0.7474,
+            "beats_baseline": false
+          },
+          "prod_week": {
+            "n": 7200,
+            "mae_kwh": 13.5562,
+            "rmse_kwh": 17.934,
+            "r2": 0.6113,
+            "wape_pct": 22.531,
+            "accuracy_pct": 77.469,
+            "baseline_mae_kwh": 15.152,
+            "skill": 0.1053,
+            "beats_baseline": true
+          }
+        },
+        "2024-08": {
+          "windows": 22320,
+          "cons_week": {
+            "n": 22320,
+            "mae_kwh": 1.7597,
+            "rmse_kwh": 2.2932,
+            "r2": 0.987,
+            "wape_pct": 2.81,
+            "accuracy_pct": 97.19,
+            "baseline_mae_kwh": 1.1332,
+            "skill": -0.5529,
+            "beats_baseline": false
+          },
+          "prod_week": {
+            "n": 9300,
+            "mae_kwh": 10.6174,
+            "rmse_kwh": 14.2048,
+            "r2": 0.815,
+            "wape_pct": 14.245,
+            "accuracy_pct": 85.755,
+            "baseline_mae_kwh": 14.7616,
+            "skill": 0.2807,
+            "beats_baseline": true
+          }
+        },
+        "2024-09": {
+          "windows": 21600,
+          "cons_week": {
+            "n": 21600,
+            "mae_kwh": 1.6127,
+            "rmse_kwh": 2.1004,
+            "r2": 0.9901,
+            "wape_pct": 2.498,
+            "accuracy_pct": 97.502,
+            "baseline_mae_kwh": 1.2223,
+            "skill": -0.3194,
+            "beats_baseline": false
+          },
+          "prod_week": {
+            "n": 9000,
+            "mae_kwh": 13.5412,
+            "rmse_kwh": 17.446,
+            "r2": 0.8942,
+            "wape_pct": 11.353,
+            "accuracy_pct": 88.647,
+            "baseline_mae_kwh": 32.0605,
+            "skill": 0.5776,
+            "beats_baseline": true
+          }
+        }
+      }
+    },
+    "test": {
+      "windows": 39600,
+      "prosumer_windows": 16500,
+      "cons_week": {
+        "n": 39600,
+        "mae_kwh": 1.7351,
+        "rmse_kwh": 2.4474,
+        "r2": 0.9853,
+        "wape_pct": 2.699,
+        "accuracy_pct": 97.301,
+        "baseline_mae_kwh": 1.8707,
+        "skill": 0.0725,
+        "beats_baseline": true
+      },
+      "prod_week": {
+        "n": 16500,
+        "mae_kwh": 5.4948,
+        "rmse_kwh": 8.1274,
+        "r2": 0.9844,
+        "wape_pct": 3.54,
+        "accuracy_pct": 96.46,
+        "baseline_mae_kwh": 11.0868,
+        "skill": 0.5044,
+        "beats_baseline": true
+      },
+      "months": {
+        "2024-10": {
+          "windows": 17280,
+          "cons_week": {
+            "n": 17280,
+            "mae_kwh": 1.7074,
+            "rmse_kwh": 2.5542,
+            "r2": 0.9847,
+            "wape_pct": 2.599,
+            "accuracy_pct": 97.401,
+            "baseline_mae_kwh": 1.6428,
+            "skill": -0.0394,
+            "beats_baseline": false
+          },
+          "prod_week": {
+            "n": 7200,
+            "mae_kwh": 6.6912,
+            "rmse_kwh": 9.7877,
+            "r2": 0.9761,
+            "wape_pct": 4.509,
+            "accuracy_pct": 95.491,
+            "baseline_mae_kwh": 16.9083,
+            "skill": 0.6043,
+            "beats_baseline": true
+          }
+        },
+        "2024-11": {
+          "windows": 21600,
+          "cons_week": {
+            "n": 21600,
+            "mae_kwh": 1.7269,
+            "rmse_kwh": 2.3163,
+            "r2": 0.9862,
+            "wape_pct": 2.729,
+            "accuracy_pct": 97.271,
+            "baseline_mae_kwh": 1.9989,
+            "skill": 0.1361,
+            "beats_baseline": true
+          },
+          "prod_week": {
+            "n": 9000,
+            "mae_kwh": 4.5133,
+            "rmse_kwh": 6.4428,
+            "r2": 0.9904,
+            "wape_pct": 2.804,
+            "accuracy_pct": 97.196,
+            "baseline_mae_kwh": 6.2612,
+            "skill": 0.2792,
+            "beats_baseline": true
+          }
+        },
+        "2024-12": {
+          "windows": 720,
+          "cons_week": {
+            "n": 720,
+            "mae_kwh": 2.6462,
+            "rmse_kwh": 3.4504,
+            "r2": 0.9685,
+            "wape_pct": 4.328,
+            "accuracy_pct": 95.672,
+            "baseline_mae_kwh": 3.4957,
+            "skill": 0.243,
+            "beats_baseline": true
+          },
+          "prod_week": {
+            "n": 300,
+            "mae_kwh": 6.2262,
+            "rmse_kwh": 9.4073,
+            "r2": 0.9756,
+            "wape_pct": 4.244,
+            "accuracy_pct": 95.756,
+            "baseline_mae_kwh": 16.1411,
+            "skill": 0.6143,
+            "beats_baseline": true
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "model": "day",
+  "unit": "kWh",
+  "production_head_trained_in": "kWh per kWp, converted to kWh for every metric here",
+  "weather_source": "dataset",
+  "forecast_columns": "noise-injected (live-serving realism)",
+  "horizon_hours": 24,
+  "window_hours": 72,
+  "best_val_loss": 0.00897319432203838,
+  "best_epoch": 8,
+  "splits": {
+    "test": {
+      "windows": 42480,
+      "prosumer_windows": 17700,
+      "cons_day": {
+        "n": 42480,
+        "mae_kwh": 0.2899,
+        "rmse_kwh": 0.3865,
+        "r2": 0.9826,
+        "wape_pct": 3.135,
+        "accuracy_pct": 96.865,
+        "baseline_mae_kwh": 0.438,
+        "skill": 0.3382,
+        "beats_baseline": true
+      },
+      "prod_day": {
+        "n": 17700,
+        "mae_kwh": 0.6132,
+        "rmse_kwh": 1.4339,
+        "r2": 0.978,
+        "wape_pct": 2.773,
+        "accuracy_pct": 97.227,
+        "baseline_mae_kwh": 1.5135,
+        "skill": 0.5949,
+        "beats_baseline": true
+      }
+    }
+  }
+}

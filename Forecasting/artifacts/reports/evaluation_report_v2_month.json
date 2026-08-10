@@ -1,0 +1,65 @@
+{
+  "model": "month",
+  "unit": "kWh",
+  "production_head_trained_in": "kWh per kWp, converted to kWh for every metric here",
+  "weather_source": "dataset",
+  "forecast_columns": "perfect-prog (optimistic vs live serving)",
+  "horizon_hours": 720,
+  "window_hours": 168,
+  "best_val_loss": 0.0213660275910561,
+  "best_epoch": 6,
+  "splits": {
+    "validation": {
+      "windows": 61200,
+      "prosumer_windows": 25500,
+      "cons_month": {
+        "n": 61200,
+        "mae_kwh": 4.2603,
+        "rmse_kwh": 5.8956,
+        "r2": 0.9955,
+        "wape_pct": 1.56,
+        "accuracy_pct": 98.44,
+        "baseline_mae_kwh": 6.1731,
+        "skill": 0.3099,
+        "beats_baseline": true
+      },
+      "prod_month": {
+        "n": 25500,
+        "mae_kwh": 45.6224,
+        "rmse_kwh": 56.568,
+        "r2": 0.9271,
+        "wape_pct": 10.94,
+        "accuracy_pct": 89.06,
+        "baseline_mae_kwh": 87.0747,
+        "skill": 0.4761,
+        "beats_baseline": true
+      }
+    },
+    "test": {
+      "windows": 39600,
+      "prosumer_windows": 16500,
+      "cons_month": {
+        "n": 39600,
+        "mae_kwh": 5.0091,
+        "rmse_kwh": 7.183,
+        "r2": 0.9927,
+        "wape_pct": 1.852,
+        "accuracy_pct": 98.148,
+        "baseline_mae_kwh": 14.2693,
+        "skill": 0.649,
+        "beats_baseline": true
+      },
+      "prod_month": {
+        "n": 16500,
+        "mae_kwh": 27.5911,
+        "rmse_kwh": 35.5891,
+        "r2": 0.9835,
+        "wape_pct": 4.058,
+        "accuracy_pct": 95.942,
+        "baseline_mae_kwh": 48.9842,
+        "skill": 0.4367,
+        "beats_baseline": true
+      }
+    }
+  }
+}

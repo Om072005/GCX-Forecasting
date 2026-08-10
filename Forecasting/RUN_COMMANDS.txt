@@ -1,0 +1,174 @@
+LSTM-v2 -- COMMANDS
+===================
+Verified 2026-08-09. Every command below was run.
+
+Run everything from G:\LSTM\LSTM-v2. PowerShell continues a line with a backtick ` (not ^).
+Interpreter:  G:\LSTM\venv\Scripts\python.exe     Python 3.13.5, torch 2.11.0+cu128
+Below, PY means that full path.
+
+    cd G:\LSTM\LSTM-v2
+    $PY = "G:\LSTM\venv\Scripts\python.exe"        # then use $PY in place of PY
+
+Everything outputs kWh. No API key needed -- Open-Meteo is the default and is keyless.
+
+
+-------------------------------------------------------------------------------
+1. FORECAST FOR ONE USER   (start here)
+-------------------------------------------------------------------------------
+A) A user already in the dataset -- no internet, and shows the true answer too:
+
+    PY -m src.predict --kind day --user USR_P_M001 --from-dataset --compare
+
+   --kind is day | week | month.  Any of the 180 user ids works.
+   --compare adds actual_*, baseline_* and error % .  Best way to sanity-check the model.
+
+B) Live weather.  Needs two files you supply; generate a working pair first:
+
+    PY tools\make_example_user.py --out examples
+    PY -m src.predict --kind day --user EXAMPLE-1 `
+        --readings examples\feed.csv --profile examples\site.json
+
+C) A real dataset user against live weather:
+
+    PY tools\export_user_feed.py --user USR_P_M014
+    PY -m src.predict --kind day --user USR_P_M014 `
+        --readings users\USR_P_M014\feed.csv --profile users\USR_P_M014\site.json
+
+   WARNING: this shifts timestamps to now, pairing (say) December load with August weather.
+   Day/week production comes out ~2x too high. Fine for testing the pipeline, not for accuracy.
+
+All three horizons, one user:
+
+    foreach ($h in "day","week","month") {
+      PY -m src.predict --kind $h --user USR_P_M001 --from-dataset
+    }
+
+stdout is pure JSON; logs go to stderr. So this works:
+
+    $f = PY -m src.predict --kind day --user USR_P_M001 --from-dataset 2>$null | ConvertFrom-Json
+    $f.consumption_kwh ; $f.production_kwh
+
+Input formats:
+  feed.csv   timestamp,energy_consumed_kwh,solar_generation_kwh  -- hourly, oldest first,
+             GAP-FREE.  240 rows for day, 336 for week/month.  Short or holed = rejected.
+  site.json  see SERVING.md section 4.  Categorical values must come from the training
+             vocabulary or they are silently ignored.
+
+--user is only a label on the live path; it looks nothing up. Dataset ids mean something
+only with --from-dataset.
+
+
+-------------------------------------------------------------------------------
+2. EVALUATE  (results in kWh)
+-------------------------------------------------------------------------------
+    PY -m src.evaluate --splits test                          # ~1 min
+    PY -m src.evaluate --splits train validation test         # ~12 min
+    PY -m src.evaluate --splits validation test --by-month    # per-month, the honest view
+    PY -m src.evaluate --models week                          # one horizon only
+
+Read SKILL, not accuracy. Skill > 0 means the model beats a one-line rule; in v1 a head
+scored 97.58% accuracy and still lost to one.
+
+    PY -m src.evaluate --splits test --weather-source google   # what Google would cost
+    PY -m src.evaluate --splits test --realistic-forecasts     # with forecast error injected
+
+Writes artifacts\reports\evaluation_report_v2_{day,week,month}[_google][_noisyfcst].json --
+one file per flag combination, so runs never overwrite each other.
+
+Note: validation is the 2024 monsoon (hard), test is Oct-Dec (easy, and December is only
+1.7% of it). Quote validation numbers for year-round claims.
+
+
+-------------------------------------------------------------------------------
+3. TRAIN
+-------------------------------------------------------------------------------
+BACK UP FIRST -- training overwrites checkpoints with no prompt and no versioning:
+
+    $d = "artifacts\models_backup_$(Get-Date -f yyyyMMdd)"
+    mkdir $d -Force ; copy artifacts\models\* $d ; copy -r artifacts\preprocessing_v2 $d
+
+    PY -m src.train --benchmark                # time check, trains nothing (~90 s)
+    PY -m src.train                            # all three, ~59 min on an RTX 2060 SUPER
+    PY -m src.train --models day               # one at a time
+    PY -m src.train --models week --production-specialist    # the per-head solar model
+
+Experiment without writing any checkpoint:
+
+    PY -m src.train --diagnose --models week --lr 1e-4 --arch small --tag my_test
+
+    --diagnose  traces train/validation/TEST loss per epoch to artifacts\reports\, no checkpoint
+    --lr        override the learning rate for this run only
+    --arch      default | small  (small = 33,698 params instead of 163,522)
+    --tag       suffix for the output file, so a sweep doesn't overwrite itself
+
+
+-------------------------------------------------------------------------------
+4. HTTP API
+-------------------------------------------------------------------------------
+    PY -m pip install fastapi uvicorn
+    PY -m uvicorn src.serve:app --port 8000
+
+    curl localhost:8000/health
+    curl -s -X POST localhost:8000/forecast/day -H "Content-Type: application/json" -d "@body.json"
+    curl -s -X POST localhost:8000/forecast     -H "Content-Type: application/json" -d "@body.json"
+
+body.json = {"profile": {...}, "readings": [{...}], "provider": "open-meteo"}
+POST /forecast returns all three horizons at once.
+422 = not enough history   503 = weather unavailable   500 = model contract violation
+
+No auth, no rate limiting. Do not expose this port as-is.
+
+
+-------------------------------------------------------------------------------
+5. WEATHER PROVIDERS
+-------------------------------------------------------------------------------
+open-meteo (default)  keyless, ~0.3 s, returns real irradiance. Use this.
+google-hybrid         archive for past hours + Google for forward hours.
+google                CANNOT fill a window on its own (24 h of history vs 336 needed).
+
+    $env:WEATHER_PROVIDER = "google-hybrid"        # or pass --provider google-hybrid
+
+Google key: put it as the only line of .secrets\google_weather_api_key.txt,
+or set $env:GOOGLE_WEATHER_API_KEY. Never in source.
+
+    PY tools\check_google_weather.py               # live audit: auth, paging, units, fields
+
+Google costs real accuracy -- it returns no irradiance, so it must be reconstructed from
+cloud cover. Day solar drops 97.3% -> 87.0% and loses to the naive rule. It also measured
+170 s per 24 h page here (~23 min per forecast). See SERVING.md section 5.1.
+
+
+-------------------------------------------------------------------------------
+6. REBUILD THE TRAINING DATA   (only if you need to)
+-------------------------------------------------------------------------------
+The raw inputs live in the v1 project. Copy them across first:
+
+    mkdir data\raw -Force
+    copy ..\LSTM-Test-Build\data\raw\consumer_readings.csv  data\raw\
+    copy ..\LSTM-Test-Build\data\raw\prosumer_readings.csv  data\raw\
+    copy ..\LSTM-Test-Build\data\raw\user_profiles.csv      data\raw\
+
+    PY tools\build_training_dataset.py --new-mumbai 100      # ~30 min, 8 API calls, seeded
+
+Produces data\training\greencashx_training_dataset.csv -- 3,157,920 rows, 1.8 GB, 180 users
+(the 80 from data\raw plus 100 generated).
+
+    PY tools\fit_cloud_attenuation.py     # refit the cloud->GHI curve; prints, edits nothing
+
+
+-------------------------------------------------------------------------------
+7. THINGS THAT CATCH PEOPLE OUT
+-------------------------------------------------------------------------------
+* Use a backtick ` to continue a line in PowerShell, not ^ .
+* feed.csv and site.json are yours to supply. Nothing ships them --
+  run tools\make_example_user.py first.
+* export_user_feed.py shifts time. Day/week solar comes out ~2x high across seasons.
+* --user is a label on the live path, not a lookup.
+* Training silently overwrites checkpoints. Back up first.
+* Retrain all three if you change anything in config.py's feature lists -- old checkpoints
+  will correctly refuse to load.
+* Week consumption is beaten by "same as last week" by 16.7%. Known; see SERVING.md 6.1.
+
+
+More detail:  README.md (reference) | IMPLEMENTATION.md (internals) |
+              SERVING.md (serving path) | STAKEHOLDER_BRIEF.md (summary)

@@ -1,0 +1,165 @@
+# =====================================================================================
+# LSTM-v2 .gitignore
+#
+# Written against the actual tree (measured 2026-08-09), not a generic template. The two
+# decisions worth knowing about:
+#
+#   * data/       is 1.7 GB and is IGNORED. Regenerate it -- see the note below.
+#   * artifacts/  is 4.2 MB and is mostly COMMITTED. Checkpoints are only ~645 KB each, and
+#                 they are useless without the preprocessors fitted alongside them, so the two
+#                 are versioned together. Training overwrites both with no prompt and no
+#                 versioning, which makes git the only history they have.
+# =====================================================================================
+
+# -------------------------------------------------------------------------------------
+# Secrets -- never commit
+# -------------------------------------------------------------------------------------
+# .secrets/ carries its own .gitignore of "*", so the key cannot be committed even if this
+# file is edited. Belt and braces.
+.secrets/*
+!.secrets/.gitignore
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# -------------------------------------------------------------------------------------
+# Training data -- 1.7 GB, regenerable
+# -------------------------------------------------------------------------------------
+# greencashx_training_dataset.csv is 1.80 GB (3,157,920 rows x 96 cols) -- far past any
+# sensible git limit, and past GitHub's 100 MB hard cap per file.
+#
+# To regenerate:
+#   copy the three files from LSTM-Test-Build/data/raw/ into data/raw/, then
+#   python tools/build_training_dataset.py --new-mumbai 100
+# It is seeded (--seed 42) and the ~30 min cost is 8 Open-Meteo archive calls.
+#
+# data/raw/ is also ignored: consumer_readings.csv, prosumer_readings.csv and
+# user_profiles.csv are 80 real users' meter data. Treat as personal data (DPDP Act) --
+# it does not belong in a shared repository regardless of size.
+# Note the trailing /* -- "data/" would exclude the directory itself and git could then never
+# re-include anything inside it, so the negation below would silently do nothing.
+data/*
+!data/.gitkeep
+
+# -------------------------------------------------------------------------------------
+# Model artifacts -- COMMITTED on purpose
+# -------------------------------------------------------------------------------------
+# Kept, and small enough to keep:
+#   artifacts/models/*.pt            645 KB main, 137 KB specialist  (2.1 MB total)
+#   artifacts/preprocessing_v2/*.pkl 16 KB   -- scaler, encoder, target scalers, feature order
+#   artifacts/reports/*.json         100 KB  -- the measured results, worth a history
+#
+# The .pkl files MUST travel with the .pt files. A checkpoint records the 84 feature names it
+# was trained on and refuses to load against a different order (predict.verify_feature_contract),
+# and the target scalers are the only way to turn a prediction back into kWh. Commit them
+# together or neither is usable.
+
+# Local backups taken before a retrain -- machine-local safety copies, not history
+artifacts/models_backup_*/
+artifacts/*_backup_*/
+
+# v1 leftovers -- empty directory from an earlier layout
+artifacts/preprocessing/
+
+# Anything genuinely large that lands in artifacts by accident
+artifacts/**/*.npz
+artifacts/**/*.h5
+artifacts/**/*.onnx
+artifacts/**/*.csv
+
+# -------------------------------------------------------------------------------------
+# Generated per-user fixtures -- regenerate, do not commit
+# -------------------------------------------------------------------------------------
+# tools/make_example_user.py and tools/export_user_feed.py write these, and both anchor the
+# feed to "one hour before now". A committed copy goes stale immediately: the forecast anchors
+# on the last reading, and Open-Meteo's forecast endpoint only reaches ~92 days back, so a kept
+# file stops working after about three months.
+#
+# export_user_feed.py output also contains real per-user consumption -- same privacy argument
+# as data/raw/.
+examples/
+users/
+
+# -------------------------------------------------------------------------------------
+# Logs
+# -------------------------------------------------------------------------------------
+logs/
+*.log
+
+# -------------------------------------------------------------------------------------
+# Python
+# -------------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments. The interpreter for this project lives at G:\LSTM\venv, i.e. one level
+# up and outside this tree -- these patterns catch a venv created inside it by mistake.
+venv/
+.venv/
+env/
+ENV/
+.python-version
+
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+.tox/
+.nox/
+.hypothesis/
+
+# Notebooks
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# -------------------------------------------------------------------------------------
+# Editors and OS
+# -------------------------------------------------------------------------------------
+.vscode/
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# -------------------------------------------------------------------------------------
+# Scratch
+# -------------------------------------------------------------------------------------
+scratch/
+tmp/
+temp/
+*.tmp
+*.bak
+*.orig
+nul
