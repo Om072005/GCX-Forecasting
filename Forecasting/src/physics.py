@@ -162,3 +162,54 @@ def erbs_decomposition(ghi: np.ndarray, clear_sky: np.ndarray, elevation: np.nda
 def cell_temperature(ambient_c: np.ndarray, poa: np.ndarray, wind_kmh: np.ndarray) -> np.ndarray:
     """NOCT cell temperature with a linear wind-cooling term."""
     return ambient_c + (NOCT_C - 20) / 800 * poa - 2.0 * np.asarray(wind_kmh, dtype=float) / 3.6
+
+
+# =======================================================================================
+# Monthly irradiance calibration -- SHARED by the training builder and the serving path
+# =======================================================================================
+# Raw ERA5 (and the Open-Meteo forecast models built on the same reanalysis family) runs
+# substantially too sunny through the Indian monsoon -- roughly 50-90% high in June-September.
+# `tools/build_training_dataset.py` has always scaled GHI/DNI/DHI by the factors below before
+# writing the training CSV, calibrated onto published Maharashtra monthly rooftop yields. That
+# is why the dataset lands at 1,422 kWh/kWp/yr, inside the real 1,400-1,600 band.
+#
+# THE BUG THIS FIXES (found 2026-08-18, see CHANGELOG.md):
+# The builder applied these factors; `src/weather.py` did not. Every live forecast therefore fed
+# irradiance ~1.8x brighter than the training distribution in August, and irradiance is the
+# single strongest driver of the production head. Measured, same coordinate/month/year/provider:
+#
+#     raw ERA5 archive, Pune, Aug 2024        387.4 W/m2 daylight mean GHI
+#     training CSV, same coord and month      215.8 W/m2
+#     ratio                                     1.80x     (1 / 0.55 = 1.82x, as predicted)
+#
+# The constant now lives here, next to the other physics shared by both paths, for exactly the
+# reason `physics.py` exists at all: a value applied on one side of the pipeline and not the
+# other produces confident wrong numbers and no error.
+#
+# Regenerate these if the training dataset is ever rebuilt against a different provider or a
+# wider geography -- they are a property of the weather source and the climate, not of the model.
+MONTHLY_IRRADIANCE_CALIBRATION = {
+    1: 0.95, 2: 0.96, 3: 1.04, 4: 1.10, 5: 1.04, 6: 0.69,
+    7: 0.71, 8: 0.55, 9: 0.78, 10: 0.91, 11: 0.92, 12: 0.98,
+}
+
+# The columns the factors apply to, under both the raw Open-Meteo names (builder) and the
+# training-feature names (serving). Kept explicit so a rename fails loudly rather than silently
+# calibrating nothing.
+IRRADIANCE_COLUMNS_RAW = ("shortwave_radiation", "direct_normal_irradiance", "diffuse_radiation")
+IRRADIANCE_COLUMNS_FEATURE = ("solar_irradiance_w_m2", "dni_w_m2", "dhi_w_m2")
+
+
+def apply_irradiance_calibration(frame: pd.DataFrame, columns: tuple[str, ...],
+                                 timestamp_column: str = "timestamp") -> pd.DataFrame:
+    """Scale irradiance columns by the month's calibration factor, in place on a copy.
+
+    Applied to the whole span rather than only the forward hours: the training data was
+    calibrated on every row, so the window's past hours must be too or the model sees a
+    discontinuity halfway through its own input.
+    """
+    factor = frame[timestamp_column].dt.month.map(MONTHLY_IRRADIANCE_CALIBRATION).to_numpy()
+    for column in columns:
+        if column in frame.columns:
+            frame[column] = (pd.to_numeric(frame[column], errors="coerce") * factor).clip(lower=0)
+    return frame

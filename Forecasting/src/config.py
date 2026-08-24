@@ -130,6 +130,15 @@ WEATHER_TRAINING_RANGE = {
     "thunderstorm_probability_pct": (0.0, 60.0),
     "uv_index": (0.0, 12.2),
     "dew_point_c": (-8.5, 29.0),
+    # Added 2026-08-18. These three were missing, and they are the *strongest* drivers of the
+    # production head -- so the one guard built to catch train/serve drift had a hole exactly
+    # where it mattered most. Live Open-Meteo was arriving ~1.8x brighter than training through
+    # the monsoon (uncalibrated irradiance) and nothing warned, because uv_index -- the only
+    # irradiance-derived field that *was* covered -- stayed inside its own bounds. See
+    # CHANGELOG.md and physics.MONTHLY_IRRADIANCE_CALIBRATION.
+    "solar_irradiance_w_m2": (0.0, 1122.0),
+    "dni_w_m2": (0.0, 976.4),
+    "dhi_w_m2": (0.0, 495.0),
 }
 
 SOLAR_GEOMETRY = [

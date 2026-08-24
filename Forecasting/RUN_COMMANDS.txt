@@ -170,5 +170,9 @@ Produces data\training\greencashx_training_dataset.csv -- 3,157,920 rows, 1.8 GB
 * Week consumption is beaten by "same as last week" by 16.7%. Known; see SERVING.md 6.1.
 
 
-More detail:  README.md (reference) | IMPLEMENTATION.md (internals) |
-              SERVING.md (serving path) | STAKEHOLDER_BRIEF.md (summary)
+More detail:  README.md (reference) | SERVING.md (serving path) |
+              CHANGELOG.md (dated changes that alter served numbers)
+
+NOTE 2026-08-18: live Open-Meteo irradiance is now month-calibrated to match training.
+Day/week production dropped ~27% and is now correct; previously it ran ~1.8x bright in
+monsoon. See CHANGELOG.md.

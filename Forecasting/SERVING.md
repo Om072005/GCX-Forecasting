@@ -131,6 +131,14 @@ Returns GHI, DNI and DHI natively, serves past and future hours from one call, n
 and is **the same source the training data was built from** (ERA5 archive, identical variable
 names). Highest parity available, and the accuracy table in §5.1 is what it costs you: nothing.
 
+> **Irradiance is month-calibrated since 2026-08-18.** `OpenMeteoProvider` applies
+> `physics.MONTHLY_IRRADIANCE_CALIBRATION` (August 0.55, June/July ~0.70, ~1.0 Nov–Feb) to
+> GHI/DNI/DHI, matching what the training builder has always done. Before this it did not, and
+> live monsoon irradiance arrived **~1.8× brighter than training** — day and week production ran
+> ~27% high as a result. `GoogleWeatherProvider` is deliberately exempt; its reconstruction
+> already targets the calibrated scale. Full evidence and the measured effect: **CHANGELOG.md**.
+> Pass `OpenMeteoProvider(calibrate=False)` to reproduce the old behaviour.
+
 ### `google-hybrid` — use this if Google must be the forecast source
 
 Past hours from an archive (Open-Meteo, or pass `history_frame` to use your own stored
@@ -287,6 +295,15 @@ The other five heads all beat their baselines on test.
   the train split. The residual bias flips sign across splits (+1.5 / +83 / −21 W/m²), so a
   season- or elevation-dependent curve would do better. Only worth building if an irradiance-less
   provider is unavoidable.
+- **Google reports sea-level pressure; training used surface pressure.** `_flatten_google_hour`
+  reads `airPressure.meanSeaLevelMillibars`, but the training data carries ERA5 `surface_pressure`.
+  At Pune (560 m) that is **944.65 hPa measured vs ~1010 reported — a ~66 hPa error**, and it sits
+  inside `WEATHER_TRAINING_RANGE` so nothing clamps or warns. Mumbai is at sea level and
+  unaffected; inland sites are not. Google path only. See CHANGELOG.md, 2026-08-18 audit.
+- **Forward forecast hours are unvalidated against training.** The forecast endpoint's *past*
+  hours are reanalysis backfill and match the archive exactly (ratio 1.000). The genuinely forward
+  hours are model output and may carry a different monsoon bias — and they drive `fcst_ghi_mean_*`,
+  the strongest single input to the production head. Measure before quoting long-lead solar.
 - **No missing-data machinery.** Gaps are rejected, not repaired. Real DISCOM feeds will have
   dropouts and meter resets; that is the first thing to build next.
 - **No caching.** Every request fetches weather. Localities repeat heavily — a short-TTL cache

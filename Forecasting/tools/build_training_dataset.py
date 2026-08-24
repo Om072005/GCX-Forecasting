@@ -63,10 +63,11 @@ DEGRADATION_PER_YEAR, OUTAGE_RATE = 0.005, 0.004
 OUTAGE_MIN_H, OUTAGE_MAX_H, METER_NOISE_SD, SHADING_MAX = 4, 48, 0.015, 0.15
 
 # ERA5 monsoon bias correction, calibrated onto published Maharashtra rooftop yields.
-MONTHLY_IRRADIANCE_CALIBRATION = {
-    1: 0.95, 2: 0.96, 3: 1.04, 4: 1.10, 5: 1.04, 6: 0.69,
-    7: 0.71, 8: 0.55, 9: 0.78, 10: 0.91, 11: 0.92, 12: 0.98,
-}
+# MOVED to src/physics.py on 2026-08-18 and re-exported here for backwards compatibility. It was
+# defined only in this file, so the serving path never applied it and every live forecast fed the
+# model irradiance ~1.8x brighter than training through the monsoon. It now lives beside the other
+# physics shared by the builder and the serving path, which is the whole reason that module exists.
+MONTHLY_IRRADIANCE_CALIBRATION = physics.MONTHLY_IRRADIANCE_CALIBRATION
 
 # Mumbai rooftops skew smaller than the Pune/Nagpur mix in the shipped data.
 PANEL_CHOICES = [2.0, 3.0, 3.0, 4.0, 5.0, 5.0, 6.0, 7.0, 10.0]
@@ -99,9 +100,9 @@ def fetch_weather(lat: float, lon: float, start: str, end: str, label: str) -> p
     df[numeric] = df[numeric].apply(pd.to_numeric, errors="coerce").interpolate(
         limit_direction="both")
 
-    factor = df["timestamp"].dt.month.map(MONTHLY_IRRADIANCE_CALIBRATION).to_numpy()
-    for column in ("shortwave_radiation", "direct_normal_irradiance", "diffuse_radiation"):
-        df[column] = (df[column] * factor).clip(lower=0)
+    # Shared with src/weather.py since 2026-08-18 -- one implementation, so the two paths cannot
+    # calibrate differently. Behaviour here is unchanged.
+    df = physics.apply_irradiance_calibration(df, physics.IRRADIANCE_COLUMNS_RAW)
 
     print(f"    {label}: {len(df):,} h, daylight GHI "
           f"{df.loc[df.shortwave_radiation > 50, 'shortwave_radiation'].mean():.0f} W/m2")

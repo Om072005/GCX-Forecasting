@@ -167,9 +167,20 @@ def derive_api_columns(wx: pd.DataFrame, ghi: np.ndarray) -> dict:
 # Open-Meteo -- default provider, highest training parity
 # =======================================================================================
 class OpenMeteoProvider:
-    """Past and future hours from one endpoint, irradiance included."""
+    """Past and future hours from one endpoint, irradiance included.
+
+    ``calibrate`` applies :data:`physics.MONTHLY_IRRADIANCE_CALIBRATION` to GHI/DNI/DHI, exactly
+    as ``tools/build_training_dataset.py`` does when the training CSV is written. It defaults to
+    on because the models were trained on calibrated irradiance: serving raw values fed the
+    production head inputs ~1.8x brighter than anything it saw in training through the monsoon.
+    Set it False only to reproduce the pre-2026-08-18 behaviour, or after retraining on
+    uncalibrated data. See CHANGELOG.md.
+    """
 
     name = "open-meteo"
+
+    def __init__(self, calibrate: bool = True) -> None:
+        self.calibrate = calibrate
 
     def hourly(self, lat: float, lon: float, start: datetime, end: datetime) -> pd.DataFrame:
         now = pd.Timestamp.now(tz=None).normalize()
@@ -189,6 +200,12 @@ class OpenMeteoProvider:
         numeric = [c for c in wx.columns if c != "timestamp"]
         wx[numeric] = wx[numeric].apply(pd.to_numeric, errors="coerce").interpolate(
             limit_direction="both")
+
+        # Before anything downstream reads irradiance -- derive_api_columns computes uv_index
+        # from GHI, and the builder derived it from the *calibrated* GHI. Calibrating here keeps
+        # that ordering identical on both sides of the pipeline.
+        if self.calibrate:
+            wx = physics.apply_irradiance_calibration(wx, physics.IRRADIANCE_COLUMNS_RAW)
 
         ghi = wx["shortwave_radiation"].to_numpy()
         out = pd.DataFrame({"timestamp": wx["timestamp"]})
@@ -266,7 +283,15 @@ class GoogleWeatherProvider:
         return collected[:hours]
 
     def _add_irradiance(self, frame: pd.DataFrame, lat: float, lon: float) -> pd.DataFrame:
-        """Reconstruct GHI/DNI/DHI, which Google does not report, from cloud cover."""
+        """Reconstruct GHI/DNI/DHI, which Google does not report, from cloud cover.
+
+        **Deliberately NOT month-calibrated**, unlike the Open-Meteo path. ``CLOUD_ATTENUATION_A/B``
+        were fitted by ``tools/fit_cloud_attenuation.py`` against ``solar_irradiance_w_m2`` read
+        straight out of the training CSV -- i.e. against values that were *already* calibrated. The
+        reconstruction therefore targets the calibrated scale by construction, and applying
+        :data:`physics.MONTHLY_IRRADIANCE_CALIBRATION` on top would correct twice. Refit the
+        attenuation coefficients if the calibration factors ever change.
+        """
         elevation, _ = physics.solar_position(frame["timestamp"], lat, lon)
         clear = physics.clear_sky_ghi(elevation)
         ghi = physics.ghi_from_cloud_cover(clear, frame["cloud_cover_pct"].to_numpy())
