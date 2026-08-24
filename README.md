@@ -1,4 +1,4 @@
-# LSTM-v2 — Per-User Energy Consumption and Solar Generation Forecasting
+# LSTM  — Per-User Energy Consumption and Solar Generation Forecasting
 
 Three LSTM models forecast a household's **total electricity consumption** and **total solar
 generation** over the next 24 hours, 7 days, and 30 days. Every output is in **kWh**.
