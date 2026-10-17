@@ -70,15 +70,12 @@ artifacts/**/*.onnx
 artifacts/**/*.csv
 
 # -------------------------------------------------------------------------------------
-# Generated per-user fixtures -- regenerate, do not commit
+# Old per-user fixtures -- no longer written
 # -------------------------------------------------------------------------------------
-# tools/make_example_user.py and tools/export_user_feed.py write these, and both anchor the
-# feed to "one hour before now". A committed copy goes stale immediately: the forecast anchors
-# on the last reading, and Open-Meteo's forecast endpoint only reaches ~92 days back, so a kept
-# file stops working after about three months.
-#
-# export_user_feed.py output also contains real per-user consumption -- same privacy argument
-# as data/raw/.
+# tools/make_example_user.py and tools/export_user_feed.py used to write these; both were
+# replaced on 2026-10-09 by `src.predict --user`, which keeps its store under data/serving/
+# (ignored above with the rest of data/). Still ignored because any leftover copy contains
+# real per-user consumption -- same privacy argument as data/raw/.
 examples/
 users/
 
@@ -163,3 +160,6 @@ temp/
 *.bak
 *.orig
 nul
+
+# Cached ERA5 responses -- reproducible from the API, large, and machine-local.
+data/weather_cache/

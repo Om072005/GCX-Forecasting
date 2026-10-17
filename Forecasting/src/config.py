@@ -23,6 +23,12 @@ ROOT = Path(__file__).resolve().parents[1]
 TRAINING_CSV = ROOT / "data" / "training" / "greencashx_training_dataset.csv"
 CACHE_NPZ = ROOT / "data" / "training" / "_v2_cache.npz"
 
+# Compact per-user store behind `src.predict --user`, built from TRAINING_CSV on first use and
+# rebuilt automatically whenever that file changes. Gitignored with the rest of data/.
+USER_STORE_DIR = ROOT / "data" / "serving"
+USER_PROFILES_JSON = USER_STORE_DIR / "user_profiles.json"
+USER_CONSUMPTION_NPZ = USER_STORE_DIR / "consumption.npz"
+
 ARTIFACTS = ROOT / "artifacts"
 V2_PREPROCESSING = ARTIFACTS / "preprocessing_v2"
 V2_MODELS = ARTIFACTS / "models"
@@ -135,7 +141,7 @@ WEATHER_TRAINING_RANGE = {
     # where it mattered most. Live Open-Meteo was arriving ~1.8x brighter than training through
     # the monsoon (uncalibrated irradiance) and nothing warned, because uv_index -- the only
     # irradiance-derived field that *was* covered -- stayed inside its own bounds. See
-    # CHANGELOG.md and physics.MONTHLY_IRRADIANCE_CALIBRATION.
+    # CHANGELOG.md and physics.REGION_IRRADIANCE_CALIBRATION.
     "solar_irradiance_w_m2": (0.0, 1122.0),
     "dni_w_m2": (0.0, 976.4),
     "dhi_w_m2": (0.0, 495.0),

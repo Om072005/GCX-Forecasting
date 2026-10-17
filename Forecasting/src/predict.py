@@ -9,15 +9,16 @@ The output contract:
 Those two are the whole response. Naive baselines and true values are *not* in it: a forecast
 should be unambiguous about which number to act on. Whether the model is worth more than a
 one-line rule is a question about the model, not about one request, and ``src.evaluate``
-answers it per head across the whole test split. ``--from-dataset --compare`` shows the
-comparison for a single user when you are verifying by hand.
+answers it per head across the whole test split.
 
 Three guards run on every call, each protecting against a failure that produces a plausible
 wrong number rather than an error: the feature-order contract, the history-length check (in
 :mod:`live_features`), and the consumer-production guard.
 
-    python -m src.predict --kind day --user USR_P_M001 --from-dataset
-    python -m src.predict --kind week --user USR_P_M001 --readings feed.csv --profile site.json
+One command, live weather, no files to prepare:
+
+    python -m src.predict --user USR_P_M014                # day-ahead
+    python -m src.predict --user USR_P_M014 --kind all     # day, week and month
 """
 
 from __future__ import annotations
@@ -27,14 +28,13 @@ import json
 import logging
 import sys
 from dataclasses import asdict, dataclass
-from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 import torch
 
-from . import config as cfg, live_features as lf, units, weather
+from . import config as cfg, live_features as lf, units, user_store as store, weather
 from .model import EnergyLSTM
 
 logger = logging.getLogger(__name__)
@@ -235,90 +235,71 @@ def predict_live(kind: str, profile: lf.UserProfile, readings: pd.DataFrame,
     return predict_from_window(kind, window, profile, anchor, bundle, models)
 
 
+
+
 # =======================================================================================
-# Dataset-backed smoke test -- not a serving path
+# Fleet users -- one id in, a live forecast out
 # =======================================================================================
-def _load_user_from_dataset(user_id: str) -> tuple[pd.DataFrame, lf.UserProfile]:
-    """Pull one user's full history out of the training CSV, for verification without a feed.
+class _PrefetchedWeather:
+    """Serves slices of one already-fetched frame, so history and forward hours cost one call."""
 
-    Streams in chunks because the file is ~1.8 GB; this is a test convenience, not something a
-    request handler should ever do.
+    def __init__(self, frame: pd.DataFrame, name: str) -> None:
+        self._frame = frame
+        self.name = name
+
+    def hourly(self, lat: float, lon: float, start, end) -> pd.DataFrame:
+        stamps = self._frame["timestamp"]
+        return self._frame[(stamps >= pd.Timestamp(start)) & (stamps <= pd.Timestamp(end))] \
+            .reset_index(drop=True)
+
+
+def predict_user(user_id: str, kinds: list[str], provider=None) -> list[Forecast]:
+    """Live forecast for a fleet user: profile from the store, weather from the live provider.
+
+    Anchors on the last complete hour. The meter history behind the window is reconstructed by
+    :mod:`user_store` -- generation from the weather that actually fell on this roof over the
+    past 14 days, consumption from the user's own season-aligned load -- because the fleet's
+    real readings stop at 2024-12-31. One weather call covers both the history and the forward
+    hours of every requested horizon.
     """
-    collected = []
-    for chunk in pd.read_csv(cfg.TRAINING_CSV, parse_dates=["timestamp"],
-                             chunksize=500_000, low_memory=False):
-        part = chunk[chunk["user_id"] == user_id]
-        if not part.empty:
-            collected.append(part)
-    if not collected:
-        raise SystemExit(f"user {user_id} not found in {cfg.TRAINING_CSV.name}")
+    user = store.load_user(user_id)
+    profile = user.profile
+    provider = provider or weather.get_provider()
+    logger.info(f"user {json.dumps(store.describe(user))}")
 
-    frame = pd.concat(collected).sort_values("timestamp").reset_index(drop=True)
-    return frame, lf.UserProfile.from_mapping(frame.iloc[-1].to_dict())
+    anchor = pd.Timestamp.now().floor("h") - pd.Timedelta(hours=1)
+    history_hours = max(lf.required_history_hours(kind) for kind in kinds)
+    start = anchor - pd.Timedelta(hours=history_hours - 1)
+    end = anchor + pd.Timedelta(hours=lf.FORWARD_HOURS)
+    frame = provider.hourly(profile.latitude, profile.longitude, start, end)
 
+    readings = store.live_readings(user, frame[frame["timestamp"] <= anchor])
+    days = len(readings) / 24
+    yield_note = (f", {readings.solar_generation_kwh.sum() / days / profile.panel_capacity_kw:.2f}"
+                  " kWh/kWp/day" if profile.is_prosumer and profile.panel_capacity_kw else "")
+    logger.info(f"history {readings.timestamp.iloc[0]} .. {readings.timestamp.iloc[-1]} "
+                f"({len(readings)} h): consumption {readings.energy_consumed_kwh.sum():.1f} kWh, "
+                f"generation {readings.solar_generation_kwh.sum():.1f} kWh{yield_note}")
 
-def _predict_from_dataset(kind: str, user_id: str) -> tuple[Forecast, dict]:
-    """Use stored feature rows directly, bypassing the weather API.
-
-    Anchors on the **last row whose forward weather is complete**, not on the last row of the
-    file. The final 168 rows of every user have NaN ``fcst_*_168h`` by construction -- they have
-    no future to average -- and anchoring there feeds the model a forecast of darkness.
-
-    Because that anchor sits inside the data, the true targets are known, so this returns the
-    actuals alongside the forecast. That makes it a real check rather than a smoke test: a
-    number that merely *appears* is not evidence the model works.
-    """
-    window_rows = cfg.MODELS[kind]["window"]
-    suffix = "day24" if kind == "day" else kind
-    frame, profile = _load_user_from_dataset(user_id)
-
-    # Both conditions matter and they bite from opposite ends of the file: forecast columns run
-    # out in the last 168 rows, and the targets in the last 24/168/720. The month horizon is
-    # governed by its 720-hour tail, so its anchor sits ~30 days before the end.
-    needed = list(cfg.FORECAST) + [f"target_{suffix}", f"target_prod_{suffix}"]
-    complete = frame.dropna(subset=needed)
-    if complete.empty:
-        raise SystemExit(f"{user_id} has no row with both complete forecasts and known targets")
-    anchor_position = int(complete.index[-1])
-    if anchor_position + 1 < window_rows:
-        raise SystemExit(f"{user_id} has too few rows before the last usable anchor")
-
-    window = frame.iloc[anchor_position + 1 - window_rows: anchor_position + 1]
-    anchor = frame["timestamp"].iloc[anchor_position]
-    forecast = predict_from_window(kind, window, profile, anchor)
-
-    target_row = frame.iloc[anchor_position]
-    base_cons, base_prod = naive_baseline(kind, window)
-    comparison = {
-        "actual_consumption_kwh": round(float(target_row[f"target_{suffix}"]), 3),
-        "actual_production_kwh": round(float(target_row[f"target_prod_{suffix}"]), 3),
-        "baseline_consumption_kwh": round(base_cons, 3),
-        "baseline_production_kwh": round(base_prod if profile.is_prosumer else 0.0, 3),
-    }
-    return forecast, comparison
+    prefetched = _PrefetchedWeather(frame, provider.name)
+    bundle = load_preprocessors()
+    return [predict_live(kind, profile, readings, prefetched, bundle) for kind in kinds]
 
 
 # =======================================================================================
 # CLI
 # =======================================================================================
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="LSTM-v2 per-user forecast, reported in kWh.")
-    parser.add_argument("--kind", required=True, choices=list(cfg.MODELS))
-    parser.add_argument("--user", required=True)
-    parser.add_argument("--readings", help="CSV: timestamp, energy_consumed_kwh, "
-                                           "solar_generation_kwh")
-    parser.add_argument("--profile", help="JSON file of the user's static attributes")
+    parser = argparse.ArgumentParser(
+        description="LSTM-v2 live per-user forecast from Open-Meteo, reported in kWh.")
+    parser.add_argument("--user", required=True, help="fleet user id, e.g. USR_P_M014")
+    parser.add_argument("--kind", default="day", choices=[*cfg.MODELS, "all"],
+                        help="horizon to forecast (default day; 'all' runs day, week and month)")
     # Taken from the registry so a new provider cannot be added without the CLI offering it.
     parser.add_argument("--provider", choices=sorted(weather.PROVIDERS),
                         help="open-meteo (default) returns real irradiance. google-hybrid uses "
                              "an archive for past hours and Google for forward hours; bare "
                              "google cannot fill a window. See SERVING.md section 5.1.")
-    parser.add_argument("--from-dataset", action="store_true",
-                        help="read the window from the training CSV instead of a live feed")
-    parser.add_argument("--compare", action="store_true",
-                        help="with --from-dataset, also show the true values, the naive "
-                             "baseline and the error. Verification only -- live forecasts have "
-                             "no actuals, because the period has not happened yet.")
     args = parser.parse_args(argv)
 
     # Logs to stderr, never stdout. stdout carries the forecast JSON and nothing else, so
@@ -326,49 +307,19 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, stream=sys.stderr,
                         format="%(asctime)s | %(levelname)-7s | %(message)s", datefmt="%H:%M:%S")
 
-    if args.from_dataset:
-        forecast, comparison = _predict_from_dataset(args.kind, args.user)
-        if not args.compare:
-            print(forecast.to_json())
-            return 0
+    kinds = list(cfg.MODELS) if args.kind == "all" else [args.kind]
+    try:
+        forecasts = predict_user(args.user, kinds, weather.get_provider(args.provider))
+    except (store.UnknownUser, lf.InsufficientHistory, weather.WeatherUnavailable,
+            FileNotFoundError) as exc:
+        logger.error(str(exc))
+        return 1
 
-        combined = {**asdict(forecast), **comparison}
-        for quantity in ("consumption", "production"):
-            truth = combined[f"actual_{quantity}_kwh"]
-            known = not pd.isna(truth)
-            # A consumer's production is genuinely 0, which is a fact, not a missing value --
-            # report it as 0 and only suppress the percentage, which would divide by zero.
-            combined[f"actual_{quantity}_kwh"] = float(truth) if known else None
-            combined[f"{quantity}_error_pct"] = (
-                round(100 * (combined[f"{quantity}_kwh"] - truth) / truth, 1)
-                if known and truth else None)
-        print(json.dumps(combined, indent=2))
+    if args.kind != "all":
+        print(forecasts[0].to_json())
         return 0
-
-    if not (args.readings and args.profile):
-        parser.error(
-            "--readings and --profile are required unless --from-dataset is used.\n"
-            "  Generate a runnable pair with:\n"
-            "    python tools/make_example_user.py --out examples\n"
-            "  then pass --readings examples/feed.csv --profile examples/site.json")
-
-    for label, path in (("--profile", args.profile), ("--readings", args.readings)):
-        if not Path(path).exists():
-            parser.error(
-                f"{label} file not found: {path}\n"
-                f"  These are files you supply, not defaults that ship with the project.\n"
-                f"  Generate a runnable pair with: "
-                f"python tools/make_example_user.py --out examples")
-
-    profile_data = json.loads(Path(args.profile).read_text(encoding="utf-8"))
-    profile_data.setdefault("user_id", args.user)
-    forecast = predict_live(
-        args.kind,
-        lf.UserProfile.from_mapping(profile_data),
-        pd.read_csv(args.readings, parse_dates=["timestamp"]),
-        provider=weather.get_provider(args.provider),
-    )
-    print(forecast.to_json())
+    print(json.dumps({"user_id": args.user, "unit": "kWh",
+                      "forecasts": {f.horizon: asdict(f) for f in forecasts}}, indent=2))
     return 0
 
 

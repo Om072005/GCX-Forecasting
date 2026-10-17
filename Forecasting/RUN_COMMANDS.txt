@@ -1,13 +1,23 @@
 LSTM-v2 -- COMMANDS
 ===================
-Verified 2026-08-09. Every command below was run.
+Verified 2026-08-28 against the Pune/Nashik district rebuild. Every command below was run.
 
-Run everything from G:\LSTM\LSTM-v2. PowerShell continues a line with a backtick ` (not ^).
-Interpreter:  G:\LSTM\venv\Scripts\python.exe     Python 3.13.5, torch 2.11.0+cu128
+Run everything from G:\LSMT V2\Forecasting. PowerShell continues a line with a backtick ` (not ^).
+
+    cd "G:\LSMT V2\Forecasting"
+    $PY = "G:\LSMT V2\venv\Scripts\python.exe"     # then use $PY in place of PY
+
 Below, PY means that full path.
 
-    cd G:\LSTM\LSTM-v2
-    $PY = "G:\LSTM\venv\Scripts\python.exe"        # then use $PY in place of PY
+INTERPRETER -- USE THE VENV, NOT ANACONDA.
+  venv      Python 3.13.5, torch 2.11.0+cu128 (CUDA, RTX 2060 SUPER), sklearn 1.9.0, pandas 3.0.3
+  Anaconda  torch 2.10.0+cpu, sklearn 1.6.1, pandas 2.2.3
+
+  The preprocessor pickles in artifacts\preprocessing_v2 were written by the venv's sklearn
+  1.9.0. Loading them under Anaconda's 1.6.1 raises InconsistentVersionWarning ("may lead to
+  breaking code or invalid results"). Outputs were verified identical on 2026-08-28, so nothing
+  is wrong today -- but that is not guaranteed across a version gap, and Anaconda has no CUDA.
+  Activate the venv, or spell out $PY.
 
 Everything outputs kWh. No API key needed -- Open-Meteo is the default and is keyless.
 
@@ -15,47 +25,45 @@ Everything outputs kWh. No API key needed -- Open-Meteo is the default and is ke
 -------------------------------------------------------------------------------
 1. FORECAST FOR ONE USER   (start here)
 -------------------------------------------------------------------------------
-A) A user already in the dataset -- no internet, and shows the true answer too:
+One command. Live Open-Meteo weather, no files to prepare, no export step:
 
-    PY -m src.predict --kind day --user USR_P_M001 --from-dataset --compare
+    PY -m src.predict --user USR_P_M014                 # day-ahead (default)
+    PY -m src.predict --user USR_P_M014 --kind week     # day | week | month | all
+    PY -m src.predict --user USR_P_M014 --kind all      # all three in one JSON
 
-   --kind is day | week | month.  Any of the 180 user ids works.
-   --compare adds actual_*, baseline_* and error % .  Best way to sanity-check the model.
+   Any of the 246 fleet ids works. The forecast anchors on the last complete hour and covers
+   the next 24 h / 168 h / 720 h.
 
-B) Live weather.  Needs two files you supply; generate a working pair first:
+   First run builds data\serving\ from the training CSV (~30 s, once). After that ~5 s for
+   all three horizons. It rebuilds itself whenever the training CSV changes.
 
-    PY tools\make_example_user.py --out examples
-    PY -m src.predict --kind day --user EXAMPLE-1 `
-        --readings examples\feed.csv --profile examples\site.json
+   Where the 10-14 day meter history comes from (the fleet's real readings end 2024-12-31):
+     generation   real past-14-day Open-Meteo weather -> same PV physics as the builder ->
+                  x this roof's performance ratio (measured from its dataset history).
+                  Checked against the dataset: annual within 1%, daily error 4-7%.
+     consumption  the user's own load from the SAME calendar weeks of the dataset,
+                  weekday-aligned. October load for an October forecast.
+   stderr logs both totals and the kWh/kWp/day of that history, so you can see what the
+   model was fed.
 
-C) A real dataset user against live weather:
+   REPLACED 2026-10-09: --from-dataset, --compare, --readings/--profile and
+   tools\export_user_feed.py / tools\make_example_user.py. The export shifted December
+   readings onto today's weather and made the horizons disagree (2.02 / 3.42 / 3.56
+   kWh/kWp/day for USR_P_M014); the live path now gives 4.26 / 4.46 / 4.09.
+   Accuracy is judged by src.evaluate (section 2), not by a single forecast.
+   Real meter feeds go through the HTTP API (section 4).
 
-    PY tools\export_user_feed.py --user USR_P_M014
-    PY -m src.predict --kind day --user USR_P_M014 `
-        --readings users\USR_P_M014\feed.csv --profile users\USR_P_M014\site.json
-
-   WARNING: this shifts timestamps to now, pairing (say) December load with August weather.
-   Day/week production comes out ~2x too high. Fine for testing the pipeline, not for accuracy.
-
-All three horizons, one user:
-
-    foreach ($h in "day","week","month") {
-      PY -m src.predict --kind $h --user USR_P_M001 --from-dataset
-    }
+Useful pinned users after the 2026-08-28 rebuild:
+   USR_P_001    Pune, Model Colony 411016 (18.5286, 73.8385), 2 kW   -- pinned, will not move
+   USR_P_M014   Mumbai, Dharavi 400017 (19.0380, 72.8538), 5 kW      -- pinned, will not move
+   USR_P_002    Pune, 5 kW  -- NOT pinned; its locality is re-dealt on every rebuild
 
 stdout is pure JSON; logs go to stderr. So this works:
 
-    $f = PY -m src.predict --kind day --user USR_P_M001 --from-dataset 2>$null | ConvertFrom-Json
+    $f = PY -m src.predict --user USR_P_M014 2>$null | ConvertFrom-Json
     $f.consumption_kwh ; $f.production_kwh
 
-Input formats:
-  feed.csv   timestamp,energy_consumed_kwh,solar_generation_kwh  -- hourly, oldest first,
-             GAP-FREE.  240 rows for day, 336 for week/month.  Short or holed = rejected.
-  site.json  see SERVING.md section 4.  Categorical values must come from the training
-             vocabulary or they are silently ignored.
-
---user is only a label on the live path; it looks nothing up. Dataset ids mean something
-only with --from-dataset.
+Exit code 1 (message on stderr) for an unknown id, missing history or weather unavailable.
 
 
 -------------------------------------------------------------------------------
@@ -78,19 +86,39 @@ one file per flag combination, so runs never overwrite each other.
 Note: validation is the 2024 monsoon (hard), test is Oct-Dec (easy, and December is only
 1.7% of it). Quote validation numbers for year-round claims.
 
+MEASURED 2026-08-28, day-ahead production vs a constant predictor, 91 test days, 3 users:
+    day     MAE 0.4-0.7 kWh (3.0-4.5%)   skill +60% to +68%   USE THIS ONE
+    week    MAE 4.7-11.0 kWh             skill -22% to +3%    NO SKILL
+    month   MAE 12.9-40.9 kWh            skill -44% to -242%  WORSE THAN A CONSTANT
+Week and month are data-bound (6.4 and 27.7 parameters per independent target) and stop
+improving at epoch 1-2. Do not serve them as forecasts; a trailing average beats them.
+
 
 -------------------------------------------------------------------------------
 3. TRAIN
 -------------------------------------------------------------------------------
 BACK UP FIRST -- training overwrites checkpoints with no prompt and no versioning:
 
-    $d = "artifacts\models_backup_$(Get-Date -f yyyyMMdd)"
-    mkdir $d -Force ; copy artifacts\models\* $d ; copy -r artifacts\preprocessing_v2 $d
+    $d = "artifacts\archive\$(Get-Date -f yyyy-MM-dd)_dataset-v2_before-retrain"
+    mkdir "$d\models" -Force ; mkdir "$d\preprocessing_v2" -Force
+    copy artifacts\models\*           "$d\models\"
+    copy artifacts\preprocessing_v2\* "$d\preprocessing_v2\"
 
-    PY -m src.train --benchmark                # time check, trains nothing (~90 s)
-    PY -m src.train                            # all three, ~59 min on an RTX 2060 SUPER
-    PY -m src.train --models day               # one at a time
-    PY -m src.train --models week --production-specialist    # the per-head solar model
+    (see artifacts\archive\README.md -- a checkpoint and its preprocessors are ONE unit)
+
+    PY -m src.train --benchmark --device cuda   # time check, trains nothing (~90 s)
+    PY -m src.train --device cuda               # day + week + month, ~41 min on RTX 2060 SUPER
+    PY -m src.train --models day --device cuda  # one at a time, ~15 min
+    PY -m src.train --models week --device cuda --production-specialist   # ~11 min
+
+--production-specialist DOES NOT ADD the specialist to a normal run. It puts every horizon in
+the run into specialist-only mode and aborts on the first one with no entry in
+config.PROD_SPECIALIST -- and only `week` has one. So it is ONLY ever valid with
+--models week, and it trains week_prod INSTEAD OF, not as well as, the main week model.
+
+All four checkpoints, in one line (PowerShell 5.1 has no && operator):
+
+    PY -m src.train --device cuda; if ($?) { PY -m src.train --models week --device cuda --production-specialist }
 
 Experiment without writing any checkpoint:
 
@@ -137,42 +165,65 @@ Google costs real accuracy -- it returns no irradiance, so it must be reconstruc
 cloud cover. Day solar drops 97.3% -> 87.0% and loses to the naive rule. It also measured
 170 s per 24 h page here (~23 min per forecast). See SERVING.md section 5.1.
 
+STALE SINCE 2026-08-28: physics.CLOUD_ATTENUATION_A/B were fitted against the OLD
+single-vector calibrated dataset. The calibration is now per climate region, so the Google
+reconstruction targets the wrong scale. Re-run tools\fit_cloud_attenuation.py before trusting
+--weather-source google. Open-Meteo is unaffected.
+
 
 -------------------------------------------------------------------------------
 6. REBUILD THE TRAINING DATA   (only if you need to)
 -------------------------------------------------------------------------------
-The raw inputs live in the v1 project. Copy them across first:
+The raw inputs are recovered from the training CSV itself -- no other project needed:
 
-    mkdir data\raw -Force
-    copy ..\LSTM-Test-Build\data\raw\consumer_readings.csv  data\raw\
-    copy ..\LSTM-Test-Build\data\raw\prosumer_readings.csv  data\raw\
-    copy ..\LSTM-Test-Build\data\raw\user_profiles.csv      data\raw\
+    PY tools\reconstruct_raw.py             # writes data\raw\{consumer,prosumer}_readings.csv
+                                            # and user_profiles.csv  (~2 min)
 
-    PY tools\build_training_dataset.py --new-mumbai 100      # ~30 min, 8 API calls, seeded
+    PY tools\build_training_dataset.py      # defaults: +58 Pune, +48 Nashik, cap Mumbai 90
+    PY tools\build_training_dataset.py --add Pune=30 --cap Mumbai=60     # smaller, faster
 
-Produces data\training\greencashx_training_dataset.csv -- 3,157,920 rows, 1.8 GB, 180 users
-(the 80 from data\raw plus 100 generated).
+Produces data\training\greencashx_training_dataset.csv -- 4,315,824 rows, 2.48 GB, 246 users
+across 130 localities in Mumbai, Pune, Nashik and Nagpur.
+
+ERA5 responses are cached in data\weather_cache\ (27 zones, gitignored). The first build
+fetches them and WILL hit Open-Meteo's rate limit partway through (HTTP 429) -- the cache
+means a re-run resumes instead of starting over. Later rebuilds need no network at all.
 
     PY tools\fit_cloud_attenuation.py     # refit the cloud->GHI curve; prints, edits nothing
+
+Pinned users (locality + system size held fixed across rebuilds) are declared in
+PINNED_USERS at the top of tools\build_training_dataset.py. Anything you have inspected,
+exported a feed for, or quoted to anyone belongs in that table -- everyone else is re-dealt
+across their city's localities on every build.
 
 
 -------------------------------------------------------------------------------
 7. THINGS THAT CATCH PEOPLE OUT
 -------------------------------------------------------------------------------
+* USE THE VENV. Anaconda has no CUDA and a different sklearn than wrote the pickles.
 * Use a backtick ` to continue a line in PowerShell, not ^ .
-* feed.csv and site.json are yours to supply. Nothing ships them --
-  run tools\make_example_user.py first.
-* export_user_feed.py shifts time. Day/week solar comes out ~2x high across seasons.
-* --user is a label on the live path, not a lookup.
+* PowerShell 5.1 has no && or || . Chain with:  A; if ($?) { B }
+* --production-specialist is only valid with --models week. See section 3.
+* --user must be a fleet id. The CLI has no --readings/--profile any more; send a real
+  meter feed to the HTTP API instead.
 * Training silently overwrites checkpoints. Back up first.
 * Retrain all three if you change anything in config.py's feature lists -- old checkpoints
   will correctly refuse to load.
 * Week consumption is beaten by "same as last week" by 16.7%. Known; see SERVING.md 6.1.
+* Live 2026 predictions log "years [2026] have no movable-holiday table". is_holiday is
+  wrong for Diwali/Holi/Eid until ENERGY_HOLIDAY_FILE is supplied. Affects consumption.
 
 
-More detail:  README.md (reference) | SERVING.md (serving path) |
-              CHANGELOG.md (dated changes that alter served numbers)
+More detail:  SERVING.md (serving path) |
+              CHANGELOG.md (dated changes that alter served numbers) |
+              artifacts\archive\README.md (which checkpoint goes with which dataset)
+              (there is no top-level README.md -- it was deleted in commit 50ff1e6)
 
-NOTE 2026-08-18: live Open-Meteo irradiance is now month-calibrated to match training.
+NOTE 2026-08-18: live Open-Meteo irradiance is month-calibrated to match training.
 Day/week production dropped ~27% and is now correct; previously it ran ~1.8x bright in
 monsoon. See CHANGELOG.md.
+
+NOTE 2026-08-28: that calibration is now PER CLIMATE REGION, resolved from the request's own
+lat/lon (physics.region_for). Verified live: Dharavi 0.690, Model Colony 0.730, Lonavala
+0.580, Baramati 0.820, Nagpur 0.870 -- all exact against the table. Every checkpoint trained
+before this date is incompatible with the current serving path.

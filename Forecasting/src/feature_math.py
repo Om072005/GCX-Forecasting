@@ -74,17 +74,76 @@ def add_cyclic_encodings(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+# A residential battery charges at roughly its capacity over a couple of hours and loses about
+# 10% on the round trip. Both are C-rate and efficiency figures typical of a LFP home unit.
+BATTERY_C_RATE = 0.5
+BATTERY_ROUND_TRIP = 0.90
+BATTERY_RESERVE = 0.10          # depth-of-discharge floor kept for backup
+
+
+def dispatch_battery(surplus: np.ndarray, capacity: float) -> tuple[np.ndarray, np.ndarray]:
+    """Charge from surplus, discharge into deficit. Returns (level, net surplus after battery).
+
+    Sequential by nature -- an hour's state of charge depends on every hour before it -- so this
+    is an explicit loop per user rather than a vectorised transform.
+    """
+    level = np.zeros(len(surplus))
+    net = surplus.copy()
+    if capacity <= 0:
+        return level, net
+
+    usable, floor = capacity * (1 - BATTERY_RESERVE), capacity * BATTERY_RESERVE
+    rate, efficiency = capacity * BATTERY_C_RATE, np.sqrt(BATTERY_ROUND_TRIP)
+    charge_level = floor
+    for i, value in enumerate(surplus):
+        if value > 0:
+            room = (floor + usable) - charge_level
+            taken = min(value, rate, room / efficiency if efficiency else 0.0)
+            charge_level += taken * efficiency
+            net[i] = value - taken
+        elif value < 0:
+            available = charge_level - floor
+            given = min(-value, rate, available * efficiency)
+            charge_level -= given / efficiency if efficiency else 0.0
+            net[i] = value + given
+        level[i] = charge_level
+    return level, net
+
+
 def add_energy_flows(df: pd.DataFrame) -> pd.DataFrame:
-    """Self-consumption, surplus, grid exchange and a rolling battery proxy."""
+    """Self-consumption, surplus, grid exchange and battery state of charge.
+
+    ``battery_level_kwh`` used to be a rolling 24-hour sum of exports clipped at capacity, which
+    is not a battery: it never discharged, so owning one changed neither imports nor exports.
+    Measured on the shipped data, battery owners imported 0.179 kWh/h against non-owners' 0.205
+    and exported *more*, not less. Anything downstream that reasons about reserve capacity --
+    which is what makes a sell commitment safe -- was reading a number that meant nothing.
+
+    It now dispatches: charge from surplus, discharge into deficit, within a C-rate limit, a
+    round-trip efficiency and a reserve floor. Grid import and export are computed AFTER the
+    battery, so ownership genuinely shifts energy out of the evening peak.
+    """
     generation = df["solar_generation_kwh"].to_numpy()
     consumption = df["energy_consumed_kwh"].to_numpy()
+    raw_surplus = generation - consumption
+
     df["self_consumed_kwh"] = np.minimum(generation, consumption)
-    df["surplus_kwh"] = generation - consumption
-    df["fed_to_grid_kwh"] = np.maximum(generation - consumption, 0.0)
-    df["grid_import_kwh"] = np.maximum(consumption - generation, 0.0)
-    df["battery_level_kwh"] = (df.groupby("user_id")["fed_to_grid_kwh"]
-                               .transform(lambda s: s.rolling(24, min_periods=1).sum())
-                               .clip(upper=df["battery_storage_kwh"]))
+    # Signed, and named for the spec's "expected surplus". Negative means a deficit.
+    df["surplus_kwh"] = raw_surplus
+
+    level = np.zeros(len(df))
+    net = raw_surplus.copy()
+    capacity_by_user = df.groupby("user_id")["battery_storage_kwh"].first()
+    for user_id, positions in df.groupby("user_id").indices.items():
+        capacity = float(capacity_by_user.loc[user_id])
+        if capacity <= 0:
+            continue
+        user_level, user_net = dispatch_battery(raw_surplus[positions], capacity)
+        level[positions], net[positions] = user_level, user_net
+
+    df["battery_level_kwh"] = level
+    df["fed_to_grid_kwh"] = np.maximum(net, 0.0)
+    df["grid_import_kwh"] = np.maximum(-net, 0.0)
     return df
 
 

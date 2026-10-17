@@ -19,7 +19,8 @@ kWh too.
 | `src/weather.py` | Live providers (Open-Meteo, Google) emitting training column names |
 | `src/live_features.py` | Meter feed + profile + weather → one model-ready window |
 | `src/units.py` | per-kWp → kWh, and the consumer-production guard |
-| `src/predict.py` | Checkpoint loading, contract verification, per-user forecast, per-head routing |
+| `src/user_store.py` | Fleet id → profile, performance ratio and a live-consistent meter history |
+| `src/predict.py` | Checkpoint loading, contract verification, per-user forecast, per-head routing, CLI |
 | `src/provider_parity.py` | Rebuilds weather features as Google would, to measure the cost |
 | `src/evaluate.py` | Per-split metrics and skill, in kWh |
 | `src/serve.py` | FastAPI layer; loads models once |
@@ -33,18 +34,36 @@ serving than at training produces a confident wrong number and no error.
 ## 2. Quick start
 
 ```bash
-# once the models are trained
-python -m src.predict --kind day --user USR_P_M001 --from-dataset            # smoke test
-python -m src.predict --kind day --user USR_P_M001 --from-dataset --compare  # + truth/baseline
-python -m src.predict --kind week --user U1 --readings feed.csv --profile site.json
+# once the models are trained -- one command, live Open-Meteo weather, nothing to prepare
+python -m src.predict --user USR_P_M014                # day-ahead
+python -m src.predict --user USR_P_M014 --kind all     # day, week and month
 
 pip install fastapi uvicorn
 python -m uvicorn src.serve:app --port 8000
 curl localhost:8000/health
 ```
 
-`feed.csv` needs `timestamp, energy_consumed_kwh, solar_generation_kwh` hourly, oldest first.
-`site.json` is a `UserProfile` (see §4).
+`--user` is any id in the training fleet (246 users). The CLI resolves the profile from
+`src/user_store.py` and builds the 240/336 h meter history itself, because the fleet's real
+readings end 2024-12-31 and no live provider reaches that far back:
+
+* **generation** is recomputed from the past 14 days of real Open-Meteo weather through the same
+  plane-of-array chain the dataset builder used, scaled by the roof's own *performance ratio*
+  (actual / clean-physics generation, measured from its dataset history). Measured 2026-10-09
+  against the dataset: annual totals within 1%, daily error 4-7% (WAPE).
+* **consumption** is the user's own load from the same calendar weeks of the dataset, shifted
+  by whole 52 weeks so weekdays line up.
+* **panel orientation**, which the training CSV does not store, is recovered per roof from the
+  stored plane-of-array irradiance (75/75 exact against the builder's input profiles).
+
+The first call streams the training CSV once (~30 s) into `data/serving/`; later calls take
+~5 s for all three horizons. The store rebuilds itself whenever the training CSV changes.
+
+This replaces the old `--from-dataset` and `--readings/--profile` + `export_user_feed.py`
+flows. The export shifted December 2024 readings onto current weather, which inflated solar
+history ~1.46x and made the three horizons disagree (2.02 / 3.42 / 3.56 kWh/kWp/day for one
+roof); the reconstruction above gives 4.26 / 4.46 / 4.09. Real meter feeds go through the HTTP
+API, which still takes `profile` + `readings` from the caller.
 
 ### What comes back
 
@@ -59,9 +78,8 @@ The forecast, and nothing else:
 ```
 
 Naive baselines and true values are deliberately absent — a response should be unambiguous
-about which number to act on. `--from-dataset --compare` adds `actual_*`, `baseline_*` and
-`*_error_pct` for hand-verification, and `src.evaluate` reports baseline MAE and skill per head
-across the whole test split. A live forecast can never carry `actual_*`: the period has not
+about which number to act on. `src.evaluate` reports baseline MAE and skill per head across the
+whole test split. A live forecast can never carry `actual_*`: the period has not
 happened yet.
 
 ---

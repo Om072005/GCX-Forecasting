@@ -158,6 +158,7 @@ class WindowDataset(Dataset):
     def __init__(self, features: np.ndarray, targets: np.ndarray, mask: np.ndarray,
                  starts: np.ndarray, target_rows: np.ndarray, seq_len: int,
                  forecast_columns: dict[int, list[int]] | None = None,
+                 forecast_offsets: dict[int, np.ndarray] | None = None,
                  rng_seed: int = cfg.SEED) -> None:
         self.features = features
         self.targets = targets
@@ -166,6 +167,7 @@ class WindowDataset(Dataset):
         self.target_rows = target_rows
         self.seq_len = seq_len
         self.forecast_columns = forecast_columns or {}
+        self.forecast_offsets = forecast_offsets or {}
         self.rng = np.random.default_rng(rng_seed)
 
     def __len__(self) -> int:
@@ -176,10 +178,20 @@ class WindowDataset(Dataset):
         window = self.features[start: start + self.seq_len].copy()
 
         # Perfect-prog forecast columns get noise so the model does not learn to trust a
-        # weather forecast more than a real one deserves. Noise grows with lead time.
+        # weather forecast more than a real one deserves. Noise grows with lead time, and one
+        # draw covers the whole window because a forecast error persists -- it is not iid noise.
+        #
+        # The perturbation is defined on the RAW value, then expressed in standardised space.
+        # Scaling the standardised value directly (the pre-2026-08-25 form, `z *= 1 + e`) is not
+        # a 12% error on the forecast: it is 12% of z*sigma, which shrinks to nothing exactly at
+        # the feature mean, where most rows sit. For fcst_ghi_mean_24h that turned a nominal 12%
+        # into roughly 5% for a typical row and 0% for an average one. Adding e * mean/scale
+        # restores the intended relative magnitude at every point in the distribution.
         for horizon, columns in self.forecast_columns.items():
             scale = cfg.FORECAST_NOISE[horizon]
-            window[:, columns] *= 1.0 + self.rng.normal(0, scale, size=(1, len(columns)))
+            error = self.rng.normal(0, scale, size=(1, len(columns)))
+            window[:, columns] = (window[:, columns] * (1.0 + error)
+                                  + error * self.forecast_offsets[horizon])
 
         row = self.target_rows[index]
         return (torch.from_numpy(window),
@@ -206,11 +218,19 @@ def prepare(kind: str, df: pd.DataFrame, scaler, encoder, order: list[str],
     cons_col, prod_col = spec["targets"]
     scalers = target_scaler[kind]
 
-    # Forecast column positions, grouped by lead time, for the noise injection above.
+    # Forecast column positions, grouped by lead time, for the noise injection above, plus
+    # each column's mean/scale so the perturbation can be defined on the raw quantity.
     forecast_columns: dict[int, list[int]] = {24: [], 168: []}
     for name in cfg.FORECAST:
         horizon = 24 if name.endswith("_24h") else 168
         forecast_columns[horizon].append(order.index(name))
+    numerical_index = {name: i for i, name in enumerate(cfg.NUMERICAL_COLUMNS)}
+    forecast_offsets = {
+        horizon: np.array([[scaler.mean_[numerical_index[order[c]]]
+                            / scaler.scale_[numerical_index[order[c]]] for c in columns]],
+                          dtype=np.float32)
+        for horizon, columns in forecast_columns.items()
+    }
 
     prosumer_idx = order.index(cfg.PROSUMER_ONEHOT_COLUMN)
     datasets = {}
@@ -233,6 +253,7 @@ def prepare(kind: str, df: pd.DataFrame, scaler, encoder, order: list[str],
         datasets[split] = WindowDataset(
             features, targets, mask, starts, rows, seq_len,
             forecast_columns if split in noise_splits else None,
+            forecast_offsets if split in noise_splits else None,
         )
         logger.info(f"[{kind}/{split}] {len(starts):,} windows | "
                     f"matrix {features.nbytes/1e6:,.0f} MB | "

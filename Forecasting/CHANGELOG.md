@@ -4,6 +4,149 @@ Dated record of changes that alter served numbers or the train/serve contract. N
 
 ---
 
+## 2026-10-09 — One-command live forecast for fleet users
+
+**Severity: MEDIUM — served numbers change for the CLI only; checkpoints, training data and
+the HTTP API are untouched.**
+
+`python -m src.predict --user <id> [--kind day|week|month|all]` now forecasts any of the 246
+fleet users directly against live Open-Meteo weather. Removed: `--from-dataset`, `--compare`,
+`--readings`, `--profile`, and the two-step `tools/export_user_feed.py` →
+`--readings/--profile` flow.
+
+**Why.** The export shifted the last 14 days of 2024 forward to "now", pairing December
+readings with whatever month it was. Measured 2026-08-28 it inflated solar history ~1.46x and
+the three horizons disagreed for one roof under one weather (2.02 / 3.42 / 3.56 kWh/kWp/day).
+
+**What replaces it** (`src/user_store.py`):
+
+| History column | Source | Checked against the dataset |
+|---|---|---|
+| `solar_generation_kwh` | past-14-day Open-Meteo weather → builder's PV chain × the roof's performance ratio (actual / clean physics, from its own history) | annual within 1%, daily WAPE 5.2–6.6% (4 roofs) |
+| `energy_consumed_kwh` | the user's own load, same calendar weeks, shifted by whole 52-week blocks | weekday- and season-aligned by construction |
+| `panel_orientation` (not in the CSV) | best match of stored POA irradiance across candidate orientations | 75/75 exact vs the builder's input profiles |
+
+Orientation matters: the old exported `site.json` for USR_P_M014 carried the dataclass default
+"South"; the roof is South-East, so live plane-of-array irradiance was computed for the wrong
+azimuth.
+
+USR_P_M014 on 2026-10-09 now gives 4.26 / 4.46 / 4.09 kWh/kWp/day (day / week / month), next
+to a reconstructed history of 4.18 and the roof's October-2024 dataset yield of 3.94.
+
+The store (`data/serving/`, ~20 MB, gitignored) is built from the training CSV on first use
+(~30 s) and rebuilt whenever that file's size or mtime changes.
+
+---
+
+## 2026-08-28 — Pune/Nashik district rebuild, per-region calibration, fleet realism
+
+**Severity: HIGH — retraining is mandatory, not optional.** The irradiance calibration became
+per climate region, so **every checkpoint trained before this date is inconsistent with the
+current serving path** and will be fed irradiance it never saw. The dataset was rebuilt and the
+models must be retrained against it.
+
+### What changed and why
+
+**1. Pune and Nashik resolved across their districts.** Pune and Nagpur previously carried
+**one coordinate each** — every user in those cities shared a single weather series, so the
+model could not tell Kothrud from Baramati. `tools/locations.py` (replacing the Mumbai-only
+`mumbai_locations.py`) now defines **139 localities across 27 ERA5 zones**:
+
+| City | Localities | Zones | Coverage |
+|---|---|---|---|
+| Pune | 62 | 12 | PCMC (Pimpri, Chinchwad, Akurdi, Nigdi, Ravet, Bhosari, Dighi, Chikhali, Moshi, Talawade, Alandi, Chakan), Hinjewadi/Wakad IT belt, central Pune, west/east/south Pune, Maval ghats, north district, Baramati rain shadow |
+| Nashik | 28 | 6 | city, Igatpuri/Trimbak ghats, Niphad–Yeola–Manmad belt, Dindori/Kalwan north, Malegaon |
+| Mumbai | 37 | 6 | unchanged |
+| Nagpur | 12 | 3 | resolved past its single coordinate |
+
+**2. Irradiance calibration is now per climate region, and fitted rather than guessed.** One
+Maharashtra-wide monthly vector was being applied to every city. Measured consequence: Mumbai
+and Nagpur landed at 1,412 and 1,413 kWh/kWp/yr — *identical to 1 kWh* — when coastal Konkan
+and inland Vidarbha genuinely differ by ~10%, and the whole monsoon ran 12–22% below published
+yields inland.
+
+`physics.REGION_IRRADIANCE_CALIBRATION` now holds five regions (konkan, ghat, desh,
+rain_shadow, vidarbha), resolved from coordinates by `physics.region_for()` on **both** sides
+of the pipeline. Factors were fitted by running the project's own PV chain on raw ERA5 for a
+representative zone per region across 2023–2024 and solving for the monthly scale that lands a
+reference array on its target yield profile (converged to <0.1% monthly error). August ranges
+from **0.58 in the Ghats to 0.87 in Vidarbha** — a 50% spread the old single vector could not
+express.
+
+`apply_irradiance_calibration()` now **requires** a region or a lat/lon and raises without one,
+so a caller cannot silently reintroduce the 2026-08-18 mismatch.
+
+**3. Fleet realism.** The imperfection machinery already existed and already ran, but it had
+been tuned to hit one metric — `corr(yield, GHI)` in 0.93–0.96, which it hit at 0.948 — while
+the spread *between* users was never measured and had drifted to 2.7% CoV against a real
+fleet's 15–25%. Consequence, measured on the trained day model: halving a user's own solar
+history moved their forecast by only **5.8%**, because in training no user ever differed from
+any other. The model could not personalise, and never could on that data.
+
+Root cause: the shading term is gated by `(30 - elevation)/30`, so it adds low-sun scatter —
+which moves the correlation metric — while leaving annual totals nearly untouched. Right lever
+for the metric being watched, wrong lever for fleet diversity. Added `SYSTEM_QUALITY`, a flat
+persistent per-user derate (roof siting, string mismatch, DC wiring, inverter vintage, cleaning
+discipline) drawn once per user.
+
+**4. Battery now dispatches.** `battery_level_kwh` was a rolling 24-hour sum of exports clipped
+at capacity — it never discharged, so owning a battery changed neither imports nor exports
+(measured: owners imported 0.179 kWh/h vs non-owners' 0.205 and exported *more*). It now
+charges from surplus and discharges into deficit under a C-rate limit, round-trip efficiency
+and a reserve floor, with grid exchange computed after the battery.
+
+**5. Forecast-noise injection was weaker than intended.** `dataset.py` applied
+`FORECAST_NOISE` by scaling the **standardised** value (`z *= 1 + e`), which is not a 12% error
+on the forecast: it is 12% of `z·sigma`, shrinking to zero exactly at the feature mean where
+most rows sit. For `fcst_ghi_mean_24h` a nominal 12% became roughly 5% for a typical row and 0%
+for an average one. Now defined on the raw quantity and expressed in standardised space.
+
+**6. Coverage bug found and fixed twice during the rebuild.** Dealing users round-robin over a
+locality table only reaches the first N localities when N < L. Pune has 62 localities and ~38
+prosumers, so the tail of the table — Lonavala, Talegaon, Vadgaon Maval, Baramati, Indapur —
+received consumers only. A consumer has no panel, so the Ghat-to-rain-shadow gradient the
+rebuild exists to capture was represented by **one** prosumer. Prosumers and consumers are now
+dealt as separate streams spread by even stride (`(i * L) // n`) across the whole table.
+
+### Measured before and after
+
+| Metric | Before | After | Real |
+|---|---|---|---|
+| Users / rows | 180 / 3.16M | 246 / 4.32M | — |
+| Fleet spread (CoV) | 2.7% | **15.6%** | 15–25% |
+| Fleet spread (max/min) | 1.13x | **2.10x** | 1.8–2.5x |
+| Annual yield | 1,422 | 1,353 kWh/kWp/yr | 1,350–1,450 fleet |
+| Consumption within-user CoV | 10.6% | **27.1%** | 25–45% |
+| Clipped hours | 0 | **671** | should be non-zero |
+| Pune weather zones | 1 | **12** | — |
+| Nashik | absent | **28 localities / 6 zones** | — |
+| corr(yield, GHI) pooled | 0.995 | 0.878 | — |
+| corr(yield, GHI) within-user | — | **0.922** | 0.93–0.96 |
+
+Per-region yield now separates properly: ghat 1,150 / konkan 1,276 / vidarbha 1,442 /
+desh 1,425 / rain_shadow 1,563 kWh/kWp/yr. Within Pune district alone, Lonavala lands at 873
+and Nigdi at 1,590.
+
+**Requested placement:** `USR_P_001` is pinned to **Model Colony, Pune (411016)** at
+18.5286, 73.8385 — 18°31'42.8"N 73°50'18.5"E — with a **2 kW** array. `USR_P_002` deliberately
+stays a 5 kW Pune roof so earlier forecast checks remain comparable.
+
+### Known gaps after this change
+
+* **`CLOUD_ATTENUATION_A/B` are stale.** They were fitted against the *old* single-vector
+  calibrated CSV, so the Google provider's reconstructed irradiance now targets the wrong scale.
+  Re-run `tools/fit_cloud_attenuation.py` before trusting `--weather-source google`.
+  Open-Meteo is unaffected.
+* **Daily p5 floor is 1.43 kWh/kWp/day** against an estimated real 0.6–1.2. The tail is deeper
+  than it was per region (ghat 0.90, konkan 1.28) but the fleet-wide floor is still optimistic,
+  which matters most for the trading engine's "quantity that can safely be traded". The
+  benchmark band is an estimate, not a cited source; pin it before tuning further.
+* **Held-out loss will rise** against the pre-rebuild numbers. That is correct — irreducible
+  variance was restored. Judge on live delivery accuracy, not on held-out loss.
+* `is_holiday` remains unfixed for years after 2024 (movable festivals).
+
+---
+
 ## 2026-08-18 — Irradiance calibration was applied at training but not at serving
 
 **Severity: HIGH.** Every live forecast since the serving path was written fed the production

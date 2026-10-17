@@ -169,8 +169,10 @@ def derive_api_columns(wx: pd.DataFrame, ghi: np.ndarray) -> dict:
 class OpenMeteoProvider:
     """Past and future hours from one endpoint, irradiance included.
 
-    ``calibrate`` applies :data:`physics.MONTHLY_IRRADIANCE_CALIBRATION` to GHI/DNI/DHI, exactly
-    as ``tools/build_training_dataset.py`` does when the training CSV is written. It defaults to
+    ``calibrate`` applies :data:`physics.REGION_IRRADIANCE_CALIBRATION` to GHI/DNI/DHI, exactly
+    as ``tools/build_training_dataset.py`` does when the training CSV is written. The region is
+    resolved from the request's own lat/lon via :func:`physics.region_for`, so a Baramati roof
+    and a Lonavala roof are calibrated differently -- as they are in training. It defaults to
     on because the models were trained on calibrated irradiance: serving raw values fed the
     production head inputs ~1.8x brighter than anything it saw in training through the monsoon.
     Set it False only to reproduce the pre-2026-08-18 behaviour, or after retraining on
@@ -205,7 +207,8 @@ class OpenMeteoProvider:
         # from GHI, and the builder derived it from the *calibrated* GHI. Calibrating here keeps
         # that ordering identical on both sides of the pipeline.
         if self.calibrate:
-            wx = physics.apply_irradiance_calibration(wx, physics.IRRADIANCE_COLUMNS_RAW)
+            wx = physics.apply_irradiance_calibration(wx, physics.IRRADIANCE_COLUMNS_RAW,
+                                                      lat=lat, lon=lon)
 
         ghi = wx["shortwave_radiation"].to_numpy()
         out = pd.DataFrame({"timestamp": wx["timestamp"]})
@@ -289,8 +292,11 @@ class GoogleWeatherProvider:
         were fitted by ``tools/fit_cloud_attenuation.py`` against ``solar_irradiance_w_m2`` read
         straight out of the training CSV -- i.e. against values that were *already* calibrated. The
         reconstruction therefore targets the calibrated scale by construction, and applying
-        :data:`physics.MONTHLY_IRRADIANCE_CALIBRATION` on top would correct twice. Refit the
-        attenuation coefficients if the calibration factors ever change.
+        :data:`physics.REGION_IRRADIANCE_CALIBRATION` on top would correct twice.
+
+        STALE AFTER 2026-08-25: the calibration became per-region and the training CSV was
+        rebuilt, so these coefficients now target the old single-vector scale. Re-run
+        ``tools/fit_cloud_attenuation.py`` before trusting the Google provider again.
         """
         elevation, _ = physics.solar_position(frame["timestamp"], lat, lon)
         clear = physics.clear_sky_ghi(elevation)

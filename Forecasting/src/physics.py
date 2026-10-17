@@ -186,12 +186,76 @@ def cell_temperature(ambient_c: np.ndarray, poa: np.ndarray, wind_kmh: np.ndarra
 # reason `physics.py` exists at all: a value applied on one side of the pipeline and not the
 # other produces confident wrong numbers and no error.
 #
-# Regenerate these if the training dataset is ever rebuilt against a different provider or a
-# wider geography -- they are a property of the weather source and the climate, not of the model.
-MONTHLY_IRRADIANCE_CALIBRATION = {
-    1: 0.95, 2: 0.96, 3: 1.04, 4: 1.10, 5: 1.04, 6: 0.69,
-    7: 0.71, 8: 0.55, 9: 0.78, 10: 0.91, 11: 0.92, 12: 0.98,
+# REGENERATED 2026-08-25 for the Pune/Nashik district rebuild.
+# The single Maharashtra-wide vector that lived here was fitted on a Mumbai-dominated fleet and
+# then applied to every city. Measured consequence: Mumbai and Nagpur came out at 1,412 and
+# 1,413 kWh/kWp/yr -- identical to 1 kWh -- when coastal Konkan and inland Vidarbha genuinely
+# differ by ~10%, and the whole monsoon ran 12-22% below published yields inland. The old note
+# below already said to regenerate these for "a wider geography"; this is that regeneration.
+#
+# Factors are now per climate region and were FITTED, not guessed: the project's own PV chain
+# (plane_of_array -> cell_temperature -> TEMP_COEFF -> SYSTEM_LOSS) was run on raw ERA5 for a
+# representative zone per region over the dataset's own 2023-2024 span, and the monthly scale
+# solved so a reference 1 kWp array lands on the region's target yield profile. Converged to
+# under 0.1% monthly error. See tools/fit_region_calibration.py to refit.
+#
+# The gradient the old vector could not express: the Western Ghats crest needs August scaled to
+# 0.58 while the Baramati rain shadow needs 0.82 -- a 41% difference inside one district.
+# Targets are for a REFERENCE array; the fleet lands ~15% below once system_quality,
+# soiling, shading, outages and degradation apply, which is where real fleets sit.
+REGION_IRRADIANCE_CALIBRATION: dict[str, dict[int, float]] = {
+    "konkan": {                                     # coastal Mumbai, heaviest coastal monsoon
+        1: 0.95, 2: 0.94, 3: 0.98, 4: 0.97, 5: 1.00, 6: 0.86,
+        7: 1.02, 8: 0.69, 9: 0.94, 10: 0.94, 11: 0.92, 12: 0.99,
+    },
+    "ghat": {                                       # Western Ghats crest -- lowest yield
+        1: 0.91, 2: 0.91, 3: 0.98, 4: 0.99, 5: 0.96, 6: 0.70,
+        7: 0.82, 8: 0.58, 9: 0.80, 10: 0.91, 11: 0.87, 12: 0.94,
+    },
+    "desh": {                                       # inland plateau: Pune city, PCMC, Nashik
+        1: 0.96, 2: 0.95, 3: 1.03, 4: 1.09, 5: 1.06, 6: 0.90,
+        7: 0.95, 8: 0.73, 9: 0.97, 10: 1.01, 11: 0.91, 12: 0.99,
+    },
+    "rain_shadow": {                                # Baramati / Malegaon -- highest yield
+        1: 0.97, 2: 0.97, 3: 1.04, 4: 1.11, 5: 1.07, 6: 0.99,
+        7: 1.09, 8: 0.82, 9: 0.99, 10: 1.02, 11: 0.96, 12: 1.01,
+    },
+    "vidarbha": {                                   # Nagpur
+        1: 0.98, 2: 1.02, 3: 1.12, 4: 1.19, 5: 1.15, 6: 1.04,
+        7: 0.98, 8: 0.87, 9: 1.10, 10: 0.96, 11: 0.97, 12: 1.02,
+    },
 }
+
+# Region anchors: one entry per ERA5 fetch zone, so a coordinate resolves to a region the same
+# way in the builder and in the serving path. Nearest anchor by plain euclidean degrees, which
+# is ample at this scale -- the nearest two anchors are ~11 km apart and share a region.
+CLIMATE_REGION_ANCHORS: tuple[tuple[float, float, str], ...] = (
+    (18.9400, 72.8250, "konkan"), (19.0200, 72.8450, "konkan"),
+    (19.0900, 72.8450, "konkan"), (19.2000, 72.8520, "konkan"),
+    (19.1000, 72.9100, "konkan"), (19.0200, 72.9250, "konkan"),
+    (18.5204, 73.8567, "desh"), (18.5200, 73.7900, "desh"),
+    (18.5400, 73.9250, "desh"), (18.4600, 73.8700, "desh"),
+    (18.6250, 73.8050, "desh"), (18.6950, 73.8400, "desh"),
+    (18.6050, 73.7450, "desh"), (19.0200, 73.9000, "desh"),
+    (18.2500, 73.9400, "desh"), (19.9975, 73.7898, "desh"),
+    (19.8460, 74.0000, "desh"), (20.4300, 74.0200, "desh"),
+    (18.7450, 73.5600, "ghat"), (19.8000, 73.5600, "ghat"),
+    (18.8280, 74.3760, "rain_shadow"), (18.2000, 74.7000, "rain_shadow"),
+    (20.1500, 74.3000, "rain_shadow"), (20.5540, 74.5250, "rain_shadow"),
+    (21.1458, 79.0882, "vidarbha"), (21.0900, 78.9000, "vidarbha"),
+    (21.2000, 79.2500, "vidarbha"),
+)
+
+
+def region_for(lat: float, lon: float) -> str:
+    """Climate region for a coordinate: the nearest anchor above.
+
+    Used by BOTH the training builder and the serving path. A user's forecast must be calibrated
+    with the same factors their training rows were, and coordinates are the only thing both sides
+    reliably share -- ``city`` is a free-text field a caller can get wrong.
+    """
+    return min(CLIMATE_REGION_ANCHORS,
+               key=lambda a: (a[0] - lat) ** 2 + (a[1] - lon) ** 2)[2]
 
 # The columns the factors apply to, under both the raw Open-Meteo names (builder) and the
 # training-feature names (serving). Kept explicit so a rename fails loudly rather than silently
@@ -201,14 +265,30 @@ IRRADIANCE_COLUMNS_FEATURE = ("solar_irradiance_w_m2", "dni_w_m2", "dhi_w_m2")
 
 
 def apply_irradiance_calibration(frame: pd.DataFrame, columns: tuple[str, ...],
+                                 region: str | None = None,
+                                 lat: float | None = None, lon: float | None = None,
                                  timestamp_column: str = "timestamp") -> pd.DataFrame:
     """Scale irradiance columns by the month's calibration factor, in place on a copy.
+
+    Give either ``region`` or a ``lat``/``lon`` pair. Neither is optional: defaulting to some
+    region would silently recreate the train/serve calibration mismatch this module exists to
+    prevent, so a caller that supplies no location fails loudly instead.
 
     Applied to the whole span rather than only the forward hours: the training data was
     calibrated on every row, so the window's past hours must be too or the model sees a
     discontinuity halfway through its own input.
     """
-    factor = frame[timestamp_column].dt.month.map(MONTHLY_IRRADIANCE_CALIBRATION).to_numpy()
+    if region is None:
+        if lat is None or lon is None:
+            raise ValueError("apply_irradiance_calibration needs region= or lat=/lon=; "
+                             "calibrating without a location is how training and serving drift")
+        region = region_for(lat, lon)
+    if region not in REGION_IRRADIANCE_CALIBRATION:
+        raise ValueError(f"unknown climate region {region!r}; "
+                         f"expected one of {sorted(REGION_IRRADIANCE_CALIBRATION)}")
+
+    factor = frame[timestamp_column].dt.month.map(
+        REGION_IRRADIANCE_CALIBRATION[region]).to_numpy()
     for column in columns:
         if column in frame.columns:
             frame[column] = (pd.to_numeric(frame[column], errors="coerce") * factor).clip(lower=0)

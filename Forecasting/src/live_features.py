@@ -133,7 +133,7 @@ def validate_readings(kind: str, readings: pd.DataFrame,
 # =======================================================================================
 # Weather, geometry and generation physics
 # =======================================================================================
-def _attach_solar(frame: pd.DataFrame, profile: UserProfile) -> pd.DataFrame:
+def attach_solar(frame: pd.DataFrame, profile: UserProfile) -> pd.DataFrame:
     """Solar geometry for every row, plus plane-of-array and cell temperature."""
     elevation, azimuth = physics.solar_position(
         frame["timestamp"], profile.latitude, profile.longitude)
@@ -210,7 +210,7 @@ def build_window_frame(kind: str, profile: UserProfile, readings: pd.DataFrame,
 
     frame = calendar_features.add_calendar_columns(frame)
     frame = feature_math.add_cyclic_encodings(frame)
-    frame = _attach_solar(frame, profile)
+    frame = attach_solar(frame, profile)
     frame = _attach_profile(frame, profile)
 
     frame["solar_generation_kwh"] = frame["solar_generation_kwh"].fillna(0.0)
